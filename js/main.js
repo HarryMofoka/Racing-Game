@@ -243,6 +243,7 @@ async function init() {
 	const menuGarage = document.getElementById('menu-garage');
 	const menuSettings = document.getElementById('menu-settings');
 	const btnPause = document.getElementById('btn-pause');
+	const menuMaps = document.getElementById('menu-maps');
 	const carPreviewName = document.getElementById('car-preview-name');
 	
 	const carDisplayNames = [
@@ -254,9 +255,40 @@ async function init() {
 	
 	function showMenu(menuId) {
 		menuStart.style.display = 'none';
+		if (menuMaps) menuMaps.style.display = 'none';
 		menuGarage.style.display = 'none';
 		menuSettings.style.display = 'none';
 		document.getElementById(menuId).style.display = 'block';
+	}
+
+	function populateMapList() {
+		const list = document.getElementById('map-list');
+		if (!list) return;
+		list.innerHTML = '';
+		
+		const defaultBtn = document.createElement('button');
+		defaultBtn.className = 'menu-btn secondary';
+		defaultBtn.style.width = '100%';
+		defaultBtn.style.marginBottom = '10px';
+		defaultBtn.textContent = 'Default Track';
+		defaultBtn.addEventListener('click', () => { window.location.href = 'index.html'; });
+		list.appendChild(defaultBtn);
+
+		let customCount = 0;
+		for (let i = 0; i < localStorage.length; i++) {
+			const key = localStorage.key(i);
+			if (key.startsWith('starter-kit-racing-')) {
+				const mapId = key.substring('starter-kit-racing-'.length);
+				const btn = document.createElement('button');
+				btn.className = 'menu-btn secondary';
+				btn.style.width = '100%';
+				btn.style.marginBottom = '10px';
+				btn.textContent = 'Custom Track: ' + mapId;
+				btn.addEventListener('click', () => { window.location.href = 'index.html?map=' + mapId; });
+				list.appendChild(btn);
+				customCount++;
+			}
+		}
 	}
 
 	document.getElementById('btn-play').addEventListener('click', () => {
@@ -283,6 +315,17 @@ async function init() {
 	document.getElementById('btn-settings').addEventListener('click', () => {
 		showMenu('menu-settings');
 	});
+	
+	const btnMaps = document.getElementById('btn-maps');
+	if (btnMaps) {
+		btnMaps.addEventListener('click', () => {
+			populateMapList();
+			showMenu('menu-maps');
+		});
+	}
+
+	const btnBackMaps = document.getElementById('btn-back-maps');
+	if (btnBackMaps) btnBackMaps.addEventListener('click', () => showMenu('menu-start'));
 
 	document.getElementById('btn-back-garage').addEventListener('click', () => showMenu('menu-start'));
 	document.getElementById('btn-back-settings').addEventListener('click', () => showMenu('menu-start'));

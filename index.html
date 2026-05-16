@@ -206,9 +206,21 @@
 		<div id="menu-start" style="text-align: center; width: 300px;">
 			<h1 style="font-size: 42px; font-weight: 800; margin-bottom: 40px; letter-spacing: 1px; text-shadow: 0 4px 12px rgba(0,0,0,0.5);">STARTER KIT RACING</h1>
 			<button class="menu-btn" id="btn-play">RACE NOW</button>
+			<button class="menu-btn" id="btn-maps">TRACK SELECT</button>
 			<button class="menu-btn" id="btn-garage">GARAGE</button>
 			<button class="menu-btn" id="btn-settings">SETTINGS</button>
 		</div>
+
+		<!-- Maps Menu -->
+		<div id="menu-maps" style="display: none; text-align: center; width: 400px;">
+			<h2 style="font-size: 32px; margin-bottom: 30px;">TRACK SELECT</h2>
+			<div id="map-list" style="max-height: 250px; overflow-y: auto; margin-bottom: 20px; text-align: left;">
+				<!-- Dynamically filled -->
+			</div>
+			<button class="menu-btn" id="btn-create-map" onclick="window.location.href='editor.html'">CREATE NEW TRACK</button>
+			<button class="menu-btn secondary" id="btn-back-maps">BACK TO MENU</button>
+		</div>
+
 
 		<!-- Garage Menu -->
 		<div id="menu-garage" style="display: none; text-align: center; width: 400px;">
