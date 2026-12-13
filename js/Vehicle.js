@@ -128,7 +128,7 @@ export class Vehicle {
 
 		if ( controlsInput.touchActive && ( this.inputX !== 0 || this.inputZ !== 0 ) ) {
 
-			// Touch: joystick defines world-space direction, auto-gas
+			// Touch: orient toward joystick vector while feeding unified drivetrain/RPM/mileage below
 			const targetAngle = Math.atan2( this.inputX, this.inputZ );
 			_quat.setFromAxisAngle( _up, targetAngle );
 			this.container.quaternion.slerp( _quat, 1 - Math.exp( - 3 * dt ) );
@@ -136,21 +136,24 @@ export class Vehicle {
 			_forward.set( 0, 0, 1 ).applyQuaternion( this.container.quaternion );
 			const cross = _forward.x * this.inputZ - _forward.z * this.inputX;
 			this.inputX = THREE.MathUtils.clamp( - cross * 2, - 1, 1 );
+			this.inputZ = 1.0;
 
-			this.linearSpeed = THREE.MathUtils.lerp( this.linearSpeed, MAX_SPEED, dt * 1.5 );
+		}
 
-		} else {
+		{
 
-			// Keyboard / gamepad: standard steering + throttle
-			let direction = Math.sign( this.linearSpeed );
-			if ( direction === 0 ) direction = Math.abs( this.inputZ ) > 0.1 ? Math.sign( this.inputZ ) : 1;
+			// Unified steering, gearbox, RPM, and mileage for keyboard, gamepad, and touch
+			if ( ! controlsInput.touchActive ) {
+				let direction = Math.sign( this.linearSpeed );
+				if ( direction === 0 ) direction = Math.abs( this.inputZ ) > 0.1 ? Math.sign( this.inputZ ) : 1;
 
-			const steeringGrip = THREE.MathUtils.clamp( Math.abs( this.linearSpeed ), 0.2, 1.0 );
+				const steeringGrip = THREE.MathUtils.clamp( Math.abs( this.linearSpeed ), 0.2, 1.0 );
 
-			const targetAngular = - this.inputX * steeringGrip * 4 * direction;
-			this.angularSpeed = THREE.MathUtils.lerp( this.angularSpeed, targetAngular, dt * 4 );
+				const targetAngular = - this.inputX * steeringGrip * 4 * direction;
+				this.angularSpeed = THREE.MathUtils.lerp( this.angularSpeed, targetAngular, dt * 4 );
 
-			this.container.rotateY( this.angularSpeed * dt );
+				this.container.rotateY( this.angularSpeed * dt );
+			}
 
 			// Toggle modes
 			if (controlsInput.toggleTrans) {
@@ -282,21 +285,24 @@ export class Vehicle {
 
 		if ( this.spherePos.y < - 10 ) {
 
+			const respawnPos = this.spawnPosition || [ 3.5, 0.5, 5 ];
+			const respawnAngle = typeof this.spawnAngle === 'number' ? this.spawnAngle : 0;
+
 			if ( this.rigidBody ) {
 
-				rigidBody.setPosition( this.physicsWorld, this.rigidBody, [ 3.5, 0.5, 5 ], false );
+				rigidBody.setPosition( this.physicsWorld, this.rigidBody, respawnPos, false );
 				rigidBody.setLinearVelocity( this.physicsWorld, this.rigidBody, [ 0, 0, 0 ] );
 				rigidBody.setAngularVelocity( this.physicsWorld, this.rigidBody, [ 0, 0, 0 ] );
 
 			}
 
-			this.spherePos.set( 3.5, 0.5, 5 );
+			this.spherePos.set( respawnPos[ 0 ], respawnPos[ 1 ], respawnPos[ 2 ] );
 			this.sphereVel.set( 0, 0, 0 );
 			this.linearSpeed = 0;
 			this.angularSpeed = 0;
 			this.acceleration = 0;
-			this.container.rotation.set( 0, 0, 0 );
-			this.container.quaternion.identity();
+			this.container.rotation.set( 0, respawnAngle, 0 );
+			this.container.quaternion.setFromAxisAngle( _up, respawnAngle );
 
 		}
 
@@ -356,7 +362,7 @@ export class Vehicle {
 
 		for ( const wheel of this.wheels ) {
 
-			wheel.rotation.x += this.acceleration;
+			wheel.rotation.x += this.acceleration * dt * 60;
 
 		}
 

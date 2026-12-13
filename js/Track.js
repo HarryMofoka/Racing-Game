@@ -448,29 +448,26 @@ export function computeTrackPath( cells ) {
 
 	const S = CELL_RAW * GRID_SCALE;
 
-	// Trace the loop
+	// Trace the loop without pushing a duplicate startCell before closed=true
+	let isClosedLoop = false;
 	for (let i = 0; i < cells.length * 2; i++) {
 		const nextX = current[0] + dirX;
 		const nextZ = current[1] + dirZ;
 
 		const nextCell = cells.find(c => c[0] === nextX && c[1] === nextZ && c[2].includes('track'));
 		if (!nextCell) break; // Dead end or gap
-		
+
 		if (nextCell === startCell) {
-			pathCells.push(nextCell);
+			isClosedLoop = true;
 			break; // Loop closed
 		}
-		
+
 		pathCells.push(nextCell);
 		current = nextCell;
-		
+
 		// Update direction if it's a corner
 		if (current[2] === 'track-corner') {
 			const o = current[3];
-			// 0: connects -X and +Z
-			// 10: connects +X and -Z
-			// 16: connects +X and +Z
-			// 22: connects -X and -Z
 			if (o === 0) {
 				if (dirX === 1) { dirX = 0; dirZ = 1; }
 				else if (dirZ === -1) { dirZ = 0; dirX = -1; }
@@ -487,14 +484,15 @@ export function computeTrackPath( cells ) {
 		}
 	}
 
+	if (pathCells.length < 2) return null;
+
 	const points = pathCells.map(c => new THREE.Vector3(
 		(c[0] + 0.5) * S,
 		0,
 		(c[1] + 0.5) * S
 	));
 
-	// Make it a smooth closed curve
-	return new THREE.CatmullRomCurve3(points, true, 'centripetal', 0.5);
+	return new THREE.CatmullRomCurve3(points, isClosedLoop, 'centripetal', 0.5);
 }
 
 function bytesToBase64url( bytes ) {

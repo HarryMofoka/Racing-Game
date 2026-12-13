@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { LightProbeGrid } from 'three/addons/lighting/LightProbeGrid.js';
-import { LightProbeGridHelper } from 'three/addons/helpers/LightProbeGridHelper.js';
 import { createWorldSettings, createWorld, addBroadphaseLayer, addObjectLayer, enableCollision, registerAll, updateWorld, rigidBody, box, MotionType } from 'crashcat';
 import { Vehicle, MAX_SPEED } from './Vehicle.js';
 import { Camera } from './Camera.js';
@@ -14,11 +13,20 @@ import { DriftMarks } from './DriftMarks.js';
 import { GameAudio } from './Audio.js';
 import { LapTimer } from './LapTimer.js';
 import { ColorMapGLTFLoader } from './Loader.js';
+import {
+	deleteSavedTrack,
+	listSavedTracks,
+	loadPlayerSettings,
+	savePlayerSettings,
+	validateTrackCells,
+} from './Storage.js';
 
+const TARGET_LAPS = 3;
+const POWER_MAP = { i4: 1.0, i6: 1.4, V8: 2.0, V10: 2.5, V12: 3.0, EV: 2.5 };
 
 const renderer = new THREE.WebGLRenderer( { antialias: true, outputBufferType: THREE.HalfFloatType } );
 renderer.setSize( window.innerWidth, window.innerHeight );
-renderer.setPixelRatio( window.devicePixelRatio );
+renderer.setPixelRatio( Math.min( window.devicePixelRatio || 1, 2 ) );
 renderer.shadowMap.enabled = true;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.0;
@@ -27,7 +35,6 @@ const bloomPass = new UnrealBloomPass( new THREE.Vector2( window.innerWidth, win
 bloomPass.strength = 0.02;
 bloomPass.radius = 0.02;
 bloomPass.threshold = 0.5;
-
 renderer.setEffects( [ bloomPass ] );
 
 document.body.appendChild( renderer.domElement );
@@ -37,7 +44,7 @@ scene.background = new THREE.Color( 0xadb2ba );
 scene.fog = new THREE.Fog( 0xadb2ba, 30, 55 );
 
 const dirLight = new THREE.DirectionalLight( 0xffffff, 3 );
-dirLight.position.set( 11.4, 15, -5.3 );
+dirLight.position.set( 11.4, 15, - 5.3 );
 dirLight.castShadow = true;
 dirLight.shadow.mapSize.setScalar( 4096 );
 dirLight.shadow.camera.near = 0.5;
@@ -46,14 +53,11 @@ dirLight.shadow.radius = 4;
 scene.add( dirLight );
 
 const hemiLight = new THREE.HemisphereLight( 0xc8d8e8, 0x7a8a5a, 2 );
-hemiLight.position.copy( dirLight.position )
+hemiLight.position.copy( dirLight.position );
 scene.add( hemiLight );
 
-
 window.addEventListener( 'resize', () => {
-
 	renderer.setSize( window.innerWidth, window.innerHeight );
-
 } );
 
 const loader = new ColorMapGLTFLoader();
@@ -67,80 +71,99 @@ const modelNames = [
 
 const models = {};
 
+function showNotice( message ) {
+	const banner = document.getElementById( 'notice-banner' );
+	if ( ! banner ) return;
+	banner.textContent = message;
+	banner.style.display = 'block';
+	window.setTimeout( () => {
+		banner.style.display = 'none';
+	}, 4500 );
+}
+
 async function loadModels() {
+	const progressEl = document.getElementById( 'loading-progress' );
+	let loaded = 0;
 
 	const promises = modelNames.map( ( name ) =>
 		new Promise( ( resolve, reject ) => {
-
 			loader.load( `models/${ name }.glb`, ( gltf ) => {
-
 				const meshes = [];
 				gltf.scene.traverse( ( child ) => {
-
 					if ( child.isMesh ) {
-
 						child.material.side = THREE.FrontSide;
 						meshes.push( child );
-
 					}
-
 				} );
 
-				// Godot imports vehicle models at root_scale=0.5
 				if ( name.startsWith( 'vehicle-' ) || name.startsWith( 'raceCar' ) ) {
-
 					gltf.scene.scale.setScalar( 0.5 );
-
 				}
 
 				if ( meshes.length === 1 ) {
-
 					const mesh = meshes[ 0 ];
 					mesh.removeFromParent();
 					models[ name ] = mesh;
-
 				} else {
-
 					models[ name ] = gltf.scene;
-
 				}
 
+				loaded ++;
+				if ( progressEl ) {
+					progressEl.textContent = `Loading 3D assets (${ loaded }/${ modelNames.length })...`;
+				}
 				resolve();
-
 			}, undefined, reject );
-
 		} )
 	);
 
 	await Promise.all( promises );
-
 }
 
 async function init() {
-
-	registerAll();
-	await loadModels();
+	const loadingOverlay = document.getElementById( 'loading-overlay' );
+	const progressEl = document.getElementById( 'loading-progress' );
+	const retryBtn = document.getElementById( 'btn-retry-load' );
 
 	const mapParam = new URLSearchParams( window.location.search ).get( 'map' );
+	const editorLink = document.getElementById( 'editor-link' );
+	if ( mapParam && editorLink ) {
+		editorLink.href = 'editor.html?map=' + encodeURIComponent( mapParam );
+	}
+
+	try {
+		registerAll();
+		await loadModels();
+		if ( loadingOverlay ) loadingOverlay.style.display = 'none';
+	} catch ( err ) {
+		console.error( 'Asset loading failed:', err );
+		if ( progressEl ) progressEl.textContent = 'Failed to load 3D assets. Please check your connection and retry.';
+		if ( retryBtn ) {
+			retryBtn.style.display = 'inline-block';
+			retryBtn.onclick = () => window.location.reload();
+		}
+		return;
+	}
+
 	let customCells = null;
 	let spawn = null;
 
 	if ( mapParam ) {
-
 		try {
-
-			customCells = decodeCells( mapParam );
-			spawn = computeSpawnPosition( customCells );
-
-		} catch ( e ) {
-
-			console.warn( 'Invalid map parameter, using default track' );
-
+			const decoded = decodeCells( mapParam );
+			const check = validateTrackCells( decoded );
+			if ( check.valid ) {
+				customCells = decoded;
+				spawn = computeSpawnPosition( customCells );
+			} else {
+				showNotice( `Invalid custom track (${ check.reason }) — loaded default track.` );
+			}
+		} catch {
+			showNotice( 'Malformed ?map= parameter — loaded default track.' );
 		}
-
 	}
 
-	// Compute track bounds and size physics/shadows to fit
+	const activeCells = customCells || TRACK_CELLS;
 	const bounds = computeTrackBounds( customCells );
 	const hw = bounds.halfWidth;
 	const hd = bounds.halfDepth;
@@ -158,8 +181,6 @@ async function init() {
 
 	buildTrack( scene, models, customCells );
 
-	// Probes
-
 	const probeHeight = 6;
 	const probes = new LightProbeGrid(
 		hw * 2, probeHeight, hd * 2,
@@ -170,10 +191,6 @@ async function init() {
 	probes.position.set( bounds.centerX, probeHeight / 2, bounds.centerZ );
 	probes.bake( renderer, scene, { cubemapSize: 32, near: 0.1, far: groundSize } );
 	scene.add( probes );
-
-	// scene.add( new LightProbeGridHelper( probes, 0.5 ) );
-
-	//
 
 	const worldSettings = createWorldSettings();
 	worldSettings.gravity = [ 0, - 9.81, 0 ];
@@ -202,250 +219,365 @@ async function init() {
 		restitution: 0.0,
 	} );
 
-	const sphereBody = createSphereBody( world, spawn ? spawn.position : null );
+	const playerSpawnPos = spawn ? spawn.position : [ 3.5, 0.5, 5 ];
+	const playerSpawnAngle = spawn ? spawn.angle : 0;
 
+	const sphereBody = createSphereBody( world, playerSpawnPos );
 	const vehicle = new Vehicle();
 	vehicle.rigidBody = sphereBody;
 	vehicle.physicsWorld = world;
+	vehicle.spawnPosition = [ ...playerSpawnPos ];
+	vehicle.spawnAngle = playerSpawnAngle;
+	vehicle.spherePos.set( playerSpawnPos[ 0 ], playerSpawnPos[ 1 ], playerSpawnPos[ 2 ] );
+	vehicle.prevModelPos.set( playerSpawnPos[ 0 ], 0, playerSpawnPos[ 2 ] );
+	vehicle.container.rotation.y = playerSpawnAngle;
 
-	if ( spawn ) {
+	const settings = loadPlayerSettings();
+	const carList = [
+		'vehicle-truck-yellow', 'vehicle-truck-green', 'vehicle-truck-purple', 'vehicle-truck-red',
+		'raceCarGreen', 'raceCarOrange', 'raceCarRed', 'raceCarWhite',
+	];
+	const carDisplayNames = [
+		'Truck Yellow', 'Truck Green', 'Truck Purple', 'Truck Red',
+		'RaceCar Green', 'RaceCar Orange', 'RaceCar Red', 'RaceCar White',
+	];
+	let currentCarIdx = Math.max( 0, Math.min( carList.length - 1, Number( settings.carIdx ) || 4 ) );
 
-		const [ sx, sy, sz ] = spawn.position;
-		vehicle.spherePos.set( sx, sy, sz );
-		vehicle.prevModelPos.set( sx, 0, sz );
-		vehicle.container.rotation.y = spawn.angle;
-
-	}
-
-	const carList = ['vehicle-truck-yellow', 'vehicle-truck-green', 'vehicle-truck-purple', 'vehicle-truck-red', 'raceCarGreen', 'raceCarOrange', 'raceCarRed', 'raceCarWhite'];
-	let currentCarIdx = 4; // Start with raceCarGreen
-
-	let vehicleGroup = vehicle.init( models[ carList[currentCarIdx] ] );
+	const vehicleGroup = vehicle.init( models[ carList[ currentCarIdx ] ] );
 	scene.add( vehicleGroup );
-
 	dirLight.target = vehicleGroup;
 
 	const cam = new Camera();
 	scene.add( cam.debug );
 
 	const controls = new Controls();
-
 	const particles = new SmokeTrails( scene );
 	const driftMarks = new DriftMarks( scene, mapParam );
 
 	const audio = new GameAudio();
 	audio.init( cam.camera );
-	
-	// UI Manager
-	let gameState = 'MENU'; // MENU, PLAYING
-	const uiLayer = document.getElementById('ui-layer');
-	const menuStart = document.getElementById('menu-start');
-	const menuGarage = document.getElementById('menu-garage');
-	const menuSettings = document.getElementById('menu-settings');
-	const btnPause = document.getElementById('btn-pause');
-	const menuMaps = document.getElementById('menu-maps');
-	const carPreviewName = document.getElementById('car-preview-name');
-	
-	const carDisplayNames = [
-		'Truck Yellow', 'Truck Green', 'Truck Purple', 'Truck Red',
-		'RaceCar Green', 'RaceCar Orange', 'RaceCar Red', 'RaceCar White'
-	];
-	// Map our currentCarIdx to the display array index
-	// currentCarIdx starts at 4 (RaceCar Green)
-	
-	function showMenu(menuId) {
-		menuStart.style.display = 'none';
-		if (menuMaps) menuMaps.style.display = 'none';
-		menuGarage.style.display = 'none';
-		menuSettings.style.display = 'none';
-		document.getElementById(menuId).style.display = 'block';
-	}
+	audio.setEngineType( settings.engineType );
+	audio.setMuted( settings.muted );
+	audio.setMasterVolume( settings.masterVolume );
+	vehicle.enginePowerMultiplier = POWER_MAP[ settings.engineType ] || 1.0;
 
-	function populateMapList() {
-		const list = document.getElementById('map-list');
-		if (!list) return;
-		list.innerHTML = '';
-		
-		const defaultBtn = document.createElement('button');
-		defaultBtn.className = 'menu-btn secondary';
-		defaultBtn.style.width = '100%';
-		defaultBtn.style.marginBottom = '10px';
-		defaultBtn.textContent = 'Default Track';
-		defaultBtn.addEventListener('click', () => { window.location.href = 'index.html'; });
-		list.appendChild(defaultBtn);
+	// UI References
+	let gameState = 'MENU'; // MENU | COUNTDOWN | PLAYING | FINISHED
+	let countdownRemaining = 0;
+	let activeMenu = 'menu-start';
+	const uiLayer = document.getElementById( 'ui-layer' );
+	const btnPause = document.getElementById( 'btn-pause' );
+	const carPreviewName = document.getElementById( 'car-preview-name' );
+	const raceHud = document.getElementById( 'race-hud' );
+	const hudPosition = document.getElementById( 'hud-position' );
+	const hudLap = document.getElementById( 'hud-lap' );
+	const countdownBanner = document.getElementById( 'countdown-banner' );
+	const finishSummary = document.getElementById( 'finish-summary' );
 
-		let customCount = 0;
-		for (let i = 0; i < localStorage.length; i++) {
-			const key = localStorage.key(i);
-			if (key.startsWith('starter-kit-racing-')) {
-				const mapId = key.substring('starter-kit-racing-'.length);
-				const btn = document.createElement('button');
-				btn.className = 'menu-btn secondary';
-				btn.style.width = '100%';
-				btn.style.marginBottom = '10px';
-				btn.textContent = 'Custom Track: ' + mapId;
-				btn.addEventListener('click', () => { window.location.href = 'index.html?map=' + mapId; });
-				list.appendChild(btn);
-				customCount++;
-			}
+	const menuIds = [ 'menu-start', 'menu-maps', 'menu-garage', 'menu-settings', 'menu-finish' ];
+	function showMenu( menuId ) {
+		activeMenu = menuId;
+		for ( const id of menuIds ) {
+			const el = document.getElementById( id );
+			if ( el ) el.style.display = id === menuId ? 'block' : 'none';
 		}
 	}
 
-	document.getElementById('btn-play').addEventListener('click', () => {
-		gameState = 'PLAYING';
-		uiLayer.style.opacity = '0';
-		setTimeout(() => { uiLayer.style.display = 'none'; }, 300);
-		btnPause.style.display = 'block';
-		audio.listener.context.resume(); // Ensure audio plays
-	});
-
-	btnPause.addEventListener('click', () => {
+	function enterMenu( menuId = 'menu-start' ) {
 		gameState = 'MENU';
+		audio.silence();
 		uiLayer.style.display = 'flex';
-		setTimeout(() => { uiLayer.style.opacity = '1'; }, 10);
+		window.setTimeout( () => { uiLayer.style.opacity = '1'; }, 10 );
 		btnPause.style.display = 'none';
-		showMenu('menu-start');
-	});
-
-	document.getElementById('btn-garage').addEventListener('click', () => {
-		showMenu('menu-garage');
-		carPreviewName.textContent = carDisplayNames[currentCarIdx];
-	});
-
-	document.getElementById('btn-settings').addEventListener('click', () => {
-		showMenu('menu-settings');
-	});
-	
-	const btnMaps = document.getElementById('btn-maps');
-	if (btnMaps) {
-		btnMaps.addEventListener('click', () => {
-			populateMapList();
-			showMenu('menu-maps');
-		});
+		if ( raceHud ) raceHud.style.display = 'none';
+		if ( editorLink ) editorLink.style.display = 'inline-block';
+		showMenu( menuId );
 	}
 
-	const btnBackMaps = document.getElementById('btn-back-maps');
-	if (btnBackMaps) btnBackMaps.addEventListener('click', () => showMenu('menu-start'));
+	function startRaceCountdown() {
+		gameState = 'COUNTDOWN';
+		countdownRemaining = 3.0;
+		uiLayer.style.opacity = '0';
+		window.setTimeout( () => { uiLayer.style.display = 'none'; }, 250 );
+		btnPause.style.display = 'block';
+		if ( raceHud ) raceHud.style.display = 'block';
+		if ( editorLink ) editorLink.style.display = 'none';
+		audio.listener?.context?.resume?.();
+	}
 
-	document.getElementById('btn-back-garage').addEventListener('click', () => showMenu('menu-start'));
-	document.getElementById('btn-back-settings').addEventListener('click', () => showMenu('menu-start'));
+	function populateMapList() {
+		const list = document.getElementById( 'map-list' );
+		if ( ! list ) return;
+		list.textContent = '';
 
-	document.getElementById('btn-prev-car').addEventListener('click', () => {
-		currentCarIdx = (currentCarIdx - 1 + carList.length) % carList.length;
-		vehicle.changeModel( models[ carList[currentCarIdx] ] );
-		carPreviewName.textContent = carDisplayNames[currentCarIdx];
-	});
+		const defaultBtn = document.createElement( 'button' );
+		defaultBtn.type = 'button';
+		defaultBtn.className = 'menu-btn secondary';
+		defaultBtn.textContent = 'Default Circuit';
+		defaultBtn.addEventListener( 'click', () => { window.location.href = 'index.html'; } );
+		list.appendChild( defaultBtn );
 
-	document.getElementById('btn-next-car').addEventListener('click', () => {
-		currentCarIdx = (currentCarIdx + 1) % carList.length;
-		vehicle.changeModel( models[ carList[currentCarIdx] ] );
-		carPreviewName.textContent = carDisplayNames[currentCarIdx];
-	});
+		const savedTracks = listSavedTracks();
+		for ( const track of savedTracks ) {
+			const row = document.createElement( 'div' );
+			row.className = 'map-row';
 
-	document.getElementById('btn-select-car').addEventListener('click', () => {
-		showMenu('menu-start');
-	});
-	
-	const engineSelect = document.getElementById('engine-select');
-	if (engineSelect) {
-		engineSelect.value = 'i4';
-		engineSelect.addEventListener('change', (e) => {
+			const playBtn = document.createElement( 'button' );
+			playBtn.type = 'button';
+			playBtn.className = 'menu-btn secondary';
+			playBtn.textContent = track.name;
+			playBtn.addEventListener( 'click', () => {
+				window.location.href = 'index.html?map=' + encodeURIComponent( track.encoded );
+			} );
+
+			const delBtn = document.createElement( 'button' );
+			delBtn.type = 'button';
+			delBtn.className = 'map-del-btn';
+			delBtn.textContent = '✕';
+			delBtn.setAttribute( 'aria-label', `Delete ${ track.name }` );
+			delBtn.addEventListener( 'click', () => {
+				deleteSavedTrack( track.id );
+				populateMapList();
+			} );
+
+			row.appendChild( playBtn );
+			row.appendChild( delBtn );
+			list.appendChild( row );
+		}
+	}
+
+	document.getElementById( 'btn-play' )?.addEventListener( 'click', startRaceCountdown );
+	btnPause?.addEventListener( 'click', () => enterMenu( 'menu-start' ) );
+	document.getElementById( 'btn-create-map' )?.addEventListener( 'click', () => {
+		window.location.href = 'editor.html';
+	} );
+	document.getElementById( 'btn-garage' )?.addEventListener( 'click', () => {
+		carPreviewName.textContent = carDisplayNames[ currentCarIdx ];
+		showMenu( 'menu-garage' );
+	} );
+	document.getElementById( 'btn-settings' )?.addEventListener( 'click', () => showMenu( 'menu-settings' ) );
+	document.getElementById( 'btn-maps' )?.addEventListener( 'click', () => {
+		populateMapList();
+		showMenu( 'menu-maps' );
+	} );
+	document.getElementById( 'btn-back-maps' )?.addEventListener( 'click', () => showMenu( 'menu-start' ) );
+	document.getElementById( 'btn-back-garage' )?.addEventListener( 'click', () => showMenu( 'menu-start' ) );
+	document.getElementById( 'btn-back-settings' )?.addEventListener( 'click', () => showMenu( 'menu-start' ) );
+	document.getElementById( 'btn-select-car' )?.addEventListener( 'click', () => showMenu( 'menu-start' ) );
+	document.getElementById( 'btn-race-again' )?.addEventListener( 'click', () => window.location.reload() );
+	document.getElementById( 'btn-finish-menu' )?.addEventListener( 'click', () => enterMenu( 'menu-start' ) );
+
+	document.getElementById( 'btn-prev-car' )?.addEventListener( 'click', () => {
+		currentCarIdx = ( currentCarIdx - 1 + carList.length ) % carList.length;
+		vehicle.changeModel( models[ carList[ currentCarIdx ] ] );
+		carPreviewName.textContent = carDisplayNames[ currentCarIdx ];
+		savePlayerSettings( { carIdx: currentCarIdx } );
+	} );
+
+	document.getElementById( 'btn-next-car' )?.addEventListener( 'click', () => {
+		currentCarIdx = ( currentCarIdx + 1 ) % carList.length;
+		vehicle.changeModel( models[ carList[ currentCarIdx ] ] );
+		carPreviewName.textContent = carDisplayNames[ currentCarIdx ];
+		savePlayerSettings( { carIdx: currentCarIdx } );
+	} );
+
+	const engineSelect = document.getElementById( 'engine-select' );
+	if ( engineSelect ) {
+		engineSelect.value = settings.engineType;
+		engineSelect.addEventListener( 'change', ( e ) => {
 			const type = e.target.value;
-			audio.setEngineType(type);
-			const powerMap = { 'i4': 1.0, 'i6': 1.4, 'V8': 2.0, 'V10': 2.5, 'V12': 3.0, 'EV': 2.5 };
-			vehicle.enginePowerMultiplier = powerMap[type] || 1.0;
-		});
-	}
-	
-	let aiDifficulty = 'hard';
-	const diffSelect = document.getElementById('difficulty-select');
-	if (diffSelect) {
-		diffSelect.value = aiDifficulty;
-		diffSelect.addEventListener('change', (e) => {
-			aiDifficulty = e.target.value;
-			aiControllers.forEach(ai => ai.difficulty = aiDifficulty);
-		});
+			audio.setEngineType( type );
+			vehicle.enginePowerMultiplier = POWER_MAP[ type ] || 1.0;
+			savePlayerSettings( { engineType: type } );
+		} );
 	}
 
-	// AI Setup
+	let aiDifficulty = settings.aiDifficulty;
+	const diffSelect = document.getElementById( 'difficulty-select' );
+	if ( diffSelect ) {
+		diffSelect.value = aiDifficulty;
+		diffSelect.addEventListener( 'change', ( e ) => {
+			aiDifficulty = e.target.value;
+			aiControllers.forEach( ( ai ) => { ai.difficulty = aiDifficulty; } );
+			savePlayerSettings( { aiDifficulty } );
+		} );
+	}
+
+	const muteBtn = document.getElementById( 'btn-mute-toggle' );
+	const volSlider = document.getElementById( 'audio-volume' );
+	if ( muteBtn ) {
+		muteBtn.textContent = settings.muted ? 'MUTE: ON' : 'MUTE: OFF';
+		muteBtn.addEventListener( 'click', () => {
+			const nextMuted = ! audio.muted;
+			audio.setMuted( nextMuted );
+			muteBtn.textContent = nextMuted ? 'MUTE: ON' : 'MUTE: OFF';
+			savePlayerSettings( { muted: nextMuted } );
+		} );
+	}
+	if ( volSlider ) {
+		volSlider.value = String( Math.round( settings.masterVolume * 100 ) );
+		volSlider.addEventListener( 'input', ( e ) => {
+			const vol = Number( e.target.value ) / 100;
+			audio.setMasterVolume( vol );
+			savePlayerSettings( { masterVolume: vol } );
+		} );
+	}
+
+	// Escape key pauses race or navigates back from submenus
+	window.addEventListener( 'keydown', ( e ) => {
+		if ( e.key !== 'Escape' ) return;
+		if ( gameState === 'PLAYING' || gameState === 'COUNTDOWN' ) {
+			enterMenu( 'menu-start' );
+		} else if ( gameState === 'MENU' && activeMenu !== 'menu-start' ) {
+			showMenu( 'menu-start' );
+		}
+	} );
+
+	// AI Setup aligned along -forward of spawn.angle
 	const aiBots = [];
 	const aiControllers = [];
-	const pathCurve = computeTrackPath( customCells || TRACK_CELLS );
-	
-	if (pathCurve) {
-		// Create 3 AI bots
-		const botCars = ['raceCarOrange', 'raceCarRed', 'raceCarWhite'];
-		for (let i = 0; i < 3; i++) {
-			const offset = (i + 1) * 2; // Spawn them behind
-			const botSpawnPos = [spawn ? spawn.position[0] : 3.5, 0.5, (spawn ? spawn.position[2] : 5) + offset];
-			
+	const pathCurve = computeTrackPath( activeCells );
+	const fwdX = Math.sin( playerSpawnAngle );
+	const fwdZ = Math.cos( playerSpawnAngle );
+	const rightX = Math.cos( playerSpawnAngle );
+	const rightZ = - Math.sin( playerSpawnAngle );
+
+	if ( pathCurve ) {
+		const botCars = [ 'raceCarOrange', 'raceCarRed', 'raceCarWhite' ];
+		for ( let i = 0; i < 3; i ++ ) {
+			const backOffset = ( i + 1 ) * 2.4;
+			const sideOffset = ( i % 2 === 0 ? 1 : - 1 ) * 0.9;
+			const botSpawnPos = [
+				playerSpawnPos[ 0 ] - fwdX * backOffset + rightX * sideOffset,
+				0.5,
+				playerSpawnPos[ 2 ] - fwdZ * backOffset + rightZ * sideOffset,
+			];
+
 			const botBody = createSphereBody( world, botSpawnPos );
 			const botVehicle = new Vehicle();
 			botVehicle.rigidBody = botBody;
 			botVehicle.physicsWorld = world;
-			botVehicle.enginePowerMultiplier = 2.0; // Give them decent power to keep up
-			
-			const group = botVehicle.init( models[ botCars[i] ] );
-			if (spawn) group.rotation.y = spawn.angle;
-			botVehicle.spherePos.set(botSpawnPos[0], botSpawnPos[1], botSpawnPos[2]);
-			
+			botVehicle.spawnPosition = [ ...botSpawnPos ];
+			botVehicle.spawnAngle = playerSpawnAngle;
+			botVehicle.enginePowerMultiplier = 2.0;
+
+			const group = botVehicle.init( models[ botCars[ i ] ] );
+			group.rotation.y = playerSpawnAngle;
+			botVehicle.spherePos.set( botSpawnPos[ 0 ], botSpawnPos[ 1 ], botSpawnPos[ 2 ] );
 			scene.add( group );
-			aiBots.push(botVehicle);
-			
-			const ai = new AIController(pathCurve);
+			aiBots.push( botVehicle );
+
+			const ai = new AIController( pathCurve );
 			ai.difficulty = aiDifficulty;
-			aiControllers.push(ai);
+			aiControllers.push( ai );
 		}
 	}
 
 	const lapTimer = new LapTimer( customCells, mapParam );
+	const allVehicles = [ vehicle, ...aiBots ];
+	let playerLastT = 0;
+	let playerLaps = 0;
 
 	const _forward = new THREE.Vector3();
 	const _camLead = new THREE.Vector3();
+	const _tmpPt = new THREE.Vector3();
+
+	function sampleProgressT( pos ) {
+		if ( ! pathCurve ) return 0;
+		let closestT = 0;
+		let minDist = Infinity;
+		for ( let t = 0; t < 1; t += 0.04 ) {
+			pathCurve.getPointAt( t, _tmpPt );
+			const d = pos.distanceToSquared( _tmpPt );
+			if ( d < minDist ) {
+				minDist = d;
+				closestT = t;
+			}
+		}
+		return closestT;
+	}
 
 	const contactListener = {
 		onContactAdded( bodyA, bodyB ) {
-
 			if ( bodyA !== sphereBody && bodyB !== sphereBody ) return;
-
 			_forward.set( 0, 0, 1 ).applyQuaternion( vehicle.container.quaternion );
 			_forward.y = 0;
 			_forward.normalize();
-
 			const impactVelocity = Math.abs( vehicle.modelVelocity.dot( _forward ) );
 			audio.playImpact( impactVelocity );
-
-		}
+		},
 	};
 
 	const timer = new THREE.Timer();
 
 	function animate() {
-
 		requestAnimationFrame( animate );
 
 		timer.update();
 		const dt = Math.min( timer.getDelta(), 0.1 );
-
 		const input = controls.update();
 
-		if (input.changeCar && gameState === 'PLAYING') {
-			currentCarIdx = (currentCarIdx + 1) % carList.length;
-			vehicle.changeModel( models[ carList[currentCarIdx] ] );
+		if ( input.changeCar && gameState === 'PLAYING' ) {
+			currentCarIdx = ( currentCarIdx + 1 ) % carList.length;
+			vehicle.changeModel( models[ carList[ currentCarIdx ] ] );
+			savePlayerSettings( { carIdx: currentCarIdx } );
 		}
 
-		if (gameState === 'PLAYING') {
-			updateWorld( world, contactListener, dt );
-
-			vehicle.update( dt, input );
-			
-			for (let i = 0; i < aiBots.length; i++) {
-				const aiInput = aiControllers[i].update(aiBots[i], dt);
-				aiBots[i].update(dt, aiInput);
+		if ( gameState === 'COUNTDOWN' ) {
+			countdownRemaining -= dt;
+			if ( countdownBanner ) {
+				countdownBanner.style.display = 'block';
+				countdownBanner.textContent = countdownRemaining > 0.2 ? String( Math.ceil( countdownRemaining ) ) : 'GO!';
 			}
-		} else {
-			// In Menu state, slowly rotate camera around the car to preview it
+			if ( countdownRemaining <= 0 ) {
+				gameState = 'PLAYING';
+				if ( countdownBanner ) {
+					window.setTimeout( () => { countdownBanner.style.display = 'none'; }, 550 );
+				}
+			}
+		}
+
+		if ( gameState === 'PLAYING' ) {
+			updateWorld( world, contactListener, dt );
+			vehicle.update( dt, input );
+
+			for ( let i = 0; i < aiBots.length; i ++ ) {
+				const aiInput = aiControllers[ i ].update( aiBots[ i ], dt, allVehicles );
+				aiBots[ i ].update( dt, aiInput );
+			}
+
+			particles.update( dt, vehicle );
+			driftMarks.update( dt, vehicle );
+			audio.update( dt, vehicle.linearSpeed / MAX_SPEED, input.z, vehicle.driftIntensity, vehicle.rpm, vehicle.gear );
+
+			const hasInput = input.touchActive || Math.abs( input.x ) > 0.05 || Math.abs( input.z ) > 0.05;
+			lapTimer.update( dt, vehicle.spherePos, hasInput );
+
+			// Live race standings & lap completion
+			const playerT = sampleProgressT( vehicle.spherePos );
+			if ( playerLastT > 0.8 && playerT < 0.2 ) {
+				playerLaps ++;
+			}
+			playerLastT = playerT;
+			const playerScore = playerLaps + playerT;
+			let rank = 1;
+			for ( const ai of aiControllers ) {
+				if ( ( ai.lapsCompleted + ai.lastT ) > playerScore ) rank ++;
+			}
+			if ( hudPosition ) hudPosition.textContent = `POS ${ rank }/${ aiBots.length + 1 }`;
+			if ( hudLap ) hudLap.textContent = `LAP ${ Math.min( playerLaps + 1, TARGET_LAPS ) }/${ TARGET_LAPS }`;
+
+			if ( playerLaps >= TARGET_LAPS ) {
+				gameState = 'FINISHED';
+				audio.silence();
+				if ( finishSummary ) {
+					finishSummary.textContent = `Finished P${ rank } of ${ aiBots.length + 1 } across ${ TARGET_LAPS } laps!`;
+				}
+				enterMenu( 'menu-finish' );
+			}
+		} else if ( gameState === 'MENU' ) {
 			vehicle.container.rotateY( dt * 0.5 );
+			audio.silence();
 		}
 
 		dirLight.position.set(
@@ -457,106 +589,79 @@ async function init() {
 		const mv = vehicle.modelVelocity;
 		_camLead.set( 0, 0, 1 ).applyQuaternion( vehicle.container.quaternion ).multiplyScalar( Math.sqrt( mv.x * mv.x + mv.z * mv.z ) );
 		cam.update( dt, vehicle.spherePos, _camLead );
-		particles.update( dt, vehicle );
-		driftMarks.update( dt, vehicle );
-		audio.update( dt, vehicle.linearSpeed / MAX_SPEED, input.z, vehicle.driftIntensity, vehicle.rpm, vehicle.gear );
 
-		const hasInput = input.touchActive || Math.abs( input.x ) > 0.05 || Math.abs( input.z ) > 0.05;
-		lapTimer.update( dt, vehicle.spherePos, hasInput );
+		// Minimap with track cells & all racers
+		const minimapCanvas = document.getElementById( 'minimap' );
+		const uiDashboard = document.getElementById( 'dashboard' );
+		const isRacing = gameState === 'PLAYING' || gameState === 'COUNTDOWN';
 
-		// Minimap Update
-		const minimapCanvas = document.getElementById('minimap');
-		if (minimapCanvas) {
-			const ctx = minimapCanvas.getContext('2d');
-			ctx.clearRect(0, 0, 150, 150);
-			
-			const scale = 150 / (Math.max(bounds.halfWidth, bounds.halfDepth) * 2.2);
+		if ( uiDashboard ) uiDashboard.style.display = isRacing ? 'block' : 'none';
+		if ( minimapCanvas ) minimapCanvas.style.display = isRacing ? 'block' : 'none';
+
+		if ( isRacing && minimapCanvas ) {
+			const ctx = minimapCanvas.getContext( '2d' );
+			ctx.clearRect( 0, 0, 150, 150 );
+
+			const scale = 150 / ( Math.max( bounds.halfWidth, bounds.halfDepth ) * 2.2 );
 			const offsetX = 75 - bounds.centerX * scale;
 			const offsetZ = 75 - bounds.centerZ * scale;
 
 			ctx.save();
-			ctx.translate(offsetX, offsetZ);
-			ctx.scale(scale, scale);
+			ctx.translate( offsetX, offsetZ );
+			ctx.scale( scale, scale );
 
-			// Draw track bounds (simplified track map)
-			ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
-			ctx.fillRect(bounds.centerX - bounds.halfWidth, bounds.centerZ - bounds.halfDepth, bounds.halfWidth * 2, bounds.halfDepth * 2);
+			// Draw track road tiles
+			const cellSize = 4;
+			for ( const cell of activeCells ) {
+				if ( ! cell[ 2 ].startsWith( 'track-' ) ) continue;
+				ctx.fillStyle = cell[ 2 ] === 'track-finish' ? '#ffffff' : 'rgba(255, 255, 255, 0.25)';
+				ctx.fillRect( cell[ 0 ] * cellSize, cell[ 1 ] * cellSize, cellSize, cellSize );
+			}
+
+			// Draw AI opponents
+			ctx.fillStyle = '#f97316';
+			for ( const bot of aiBots ) {
+				ctx.beginPath();
+				ctx.arc( bot.spherePos.x, bot.spherePos.z, 2.2 / scale, 0, Math.PI * 2 );
+				ctx.fill();
+			}
 
 			// Draw player
 			ctx.fillStyle = '#5af168';
 			ctx.beginPath();
-			ctx.arc(vehicle.spherePos.x, vehicle.spherePos.z, 2.5 / scale, 0, Math.PI * 2);
+			ctx.arc( vehicle.spherePos.x, vehicle.spherePos.z, 2.8 / scale, 0, Math.PI * 2 );
 			ctx.fill();
-
-			// Draw player direction
-			_forward.set( 0, 0, 1 ).applyQuaternion( vehicle.container.quaternion );
-			ctx.strokeStyle = '#fff';
-			ctx.lineWidth = 1.5 / scale;
-			ctx.beginPath();
-			ctx.moveTo(vehicle.spherePos.x, vehicle.spherePos.z);
-			ctx.lineTo(vehicle.spherePos.x + _forward.x * 5, vehicle.spherePos.z + _forward.z * 5);
-			ctx.stroke();
-
 			ctx.restore();
 		}
 
-		// Update Dashboard UI
-		const uiDashboard = document.getElementById('dashboard');
-		const uiMinimap = document.getElementById('minimap');
-		
-		if (gameState === 'PLAYING') {
-			if (uiDashboard) uiDashboard.style.display = 'block';
-			if (uiMinimap) uiMinimap.style.display = 'block';
+		if ( isRacing && document.getElementById( 'speed-display' ) ) {
+			const absSpeed = Math.abs( vehicle.linearSpeed );
+			document.getElementById( 'speed-display' ).textContent = Math.round( absSpeed * 100 );
 
-			if (document.getElementById('speed-display')) {
-				const absSpeed = Math.abs(vehicle.linearSpeed);
-				const speedDisplay = Math.round(absSpeed * 100); 
-				
-				document.getElementById('speed-display').textContent = speedDisplay;
-				
-				const dashGear = document.getElementById('gear-indicator');
-				if (vehicle.gear === -1) dashGear.textContent = 'R';
-				else if (vehicle.gear === 0) dashGear.textContent = 'N';
-				else dashGear.textContent = vehicle.gear;
-				
-				const dashRpm = document.getElementById('rpm-display');
-				dashRpm.textContent = Math.round(vehicle.rpm) + ' RPM';
+			const dashGear = document.getElementById( 'gear-indicator' );
+			if ( vehicle.gear === - 1 ) dashGear.textContent = 'R';
+			else if ( vehicle.gear === 0 ) dashGear.textContent = 'N';
+			else dashGear.textContent = vehicle.gear;
 
-				const dashTrans = document.getElementById('trans-mode-display');
-				if (dashTrans) dashTrans.textContent = vehicle.transMode;
+			document.getElementById( 'rpm-display' ).textContent = Math.round( vehicle.rpm ) + ' RPM';
+			document.getElementById( 'trans-mode-display' ).textContent = vehicle.transMode;
+			document.getElementById( 'drive-mode-display' ).textContent = vehicle.driveMode;
+			document.getElementById( 'mileage-display' ).textContent = vehicle.mileage.toFixed( 2 );
 
-				const dashDrive = document.getElementById('drive-mode-display');
-				if (dashDrive) dashDrive.textContent = vehicle.driveMode;
-
-				const dashMileage = document.getElementById('mileage-display');
-				if (dashMileage) dashMileage.textContent = vehicle.mileage.toFixed(2);
-				
-				const tachoBar = document.querySelector('.tacho-bar');
-				if (tachoBar) {
-					const maxRpm = 8000;
-					let rpmRatio = Math.max(0, Math.min(1, vehicle.rpm / maxRpm));
-					const dashOffset = 283 - (283 * rpmRatio);
-					tachoBar.style.strokeDashoffset = dashOffset;
-					
-					tachoBar.classList.remove('tacho-redline', 'tacho-yellow');
-					if (vehicle.rpm > 7500) {
-						tachoBar.classList.add('tacho-redline');
-					} else if (vehicle.rpm > 6500) {
-						tachoBar.classList.add('tacho-yellow');
-					}
-				}
+			const tachoBar = document.querySelector( '.tacho-bar' );
+			if ( tachoBar ) {
+				const rpmRatio = Math.max( 0, Math.min( 1, vehicle.rpm / 8000 ) );
+				tachoBar.style.strokeDashoffset = 283 - ( 283 * rpmRatio );
+				tachoBar.classList.remove( 'tacho-redline', 'tacho-yellow' );
+				if ( vehicle.rpm > 7500 ) tachoBar.classList.add( 'tacho-redline' );
+				else if ( vehicle.rpm > 6500 ) tachoBar.classList.add( 'tacho-yellow' );
 			}
-		} else {
-			if (uiDashboard) uiDashboard.style.display = 'none';
-			if (uiMinimap) uiMinimap.style.display = 'none';
 		}
 
 		renderer.render( scene, cam.camera );
-
 	}
 
 	animate();
-
 }
 
 init();
