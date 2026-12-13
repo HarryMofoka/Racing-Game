@@ -1,0 +1,14 @@
+{
+  "name": "racing-game",
+  "version": "1.0.0",
+  "description": "3D browser racing game built with Three.js, crashcat physics, AI opponents, procedural Web Audio, and grid track editor.",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "dev": "node -e \"import('http').then(async ({default:http})=>{const fs=await import('fs'),path=await import('path');const m={'.html':'text/html','.js':'application/javascript','.css':'text/css','.glb':'model/gltf-binary','.ogg':'audio/ogg','.png':'image/png'};http.createServer((q,s)=>{const f=path.resolve('.',q.url==='/'?'index.html':q.url.split('?')[0].slice(1));if(fs.existsSync(f)&&fs.statSync(f).isFile()){s.writeHead(200,{'Content-Type':m[path.extname(f)]||'application/octet-stream'});fs.createReadStream(f).pipe(s);}else{s.writeHead(404);s.end('Not found');}}).listen(3000,()=>console.log('http://localhost:3000'));})\"",
+    "lint": "node --check js/Storage.js && node --check js/Track.js && node --check js/AIController.js && node --check js/Vehicle.js && node --check js/Audio.js && node --check js/Controls.js && node --check js/main.js",
+    "test": "node --test tests/racing.test.mjs",
+    "e2e": "node test.js"
+  },
+  "license": "MIT"
+}
