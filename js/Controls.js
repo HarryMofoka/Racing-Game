@@ -27,7 +27,8 @@ export class Controls {
 
 	setupTouchUI() {
 
-		if ( ! ( 'ontouchstart' in window ) ) return;
+		const hasTouch = ( 'ontouchstart' in window ) || ( navigator.maxTouchPoints > 0 );
+		if ( ! hasTouch ) return;
 
 		const css = document.createElement( 'style' );
 		css.textContent = `

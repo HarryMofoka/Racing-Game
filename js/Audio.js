@@ -34,7 +34,26 @@ export class GameAudio {
 		this.ready = false;
 		this.unlocked = false;
 		this.engineType = 'i4';
+		this.muted = false;
+		this.masterVolume = 0.85;
 
+	}
+
+	setMuted( muted ) {
+		this.muted = Boolean( muted );
+		if ( this.muted ) this.silence();
+	}
+
+	setMasterVolume( volume ) {
+		this.masterVolume = THREE.MathUtils.clamp( Number( volume ) || 0, 0, 1 );
+		if ( this.masterVolume === 0 ) this.silence();
+	}
+
+	silence() {
+		if ( ! this.ready ) return;
+		this.engineSound?.setVolume( 0 );
+		this.engineLayerSound?.setVolume( 0 );
+		this.skidSound?.setVolume( 0 );
 	}
 
 	setEngineType( type ) {
@@ -73,7 +92,7 @@ export class GameAudio {
 
 			this.checkReady();
 
-		} );
+		}, undefined, ( err ) => { console.warn( 'Failed to load audio/engine.ogg:', err ); } );
 
 		loader.load( 'audio/skid.ogg', ( buffer ) => {
 
@@ -82,7 +101,7 @@ export class GameAudio {
 			this.skidSound.setVolume( 0 );
 			this.checkReady();
 
-		} );
+		}, undefined, ( err ) => { console.warn( 'Failed to load audio/skid.ogg:', err ); } );
 
 		loader.load( 'audio/impact.ogg', ( buffer ) => {
 
@@ -96,7 +115,7 @@ export class GameAudio {
 
 			}
 
-		} );
+		}, undefined, ( err ) => { console.warn( 'Failed to load audio/impact.ogg:', err ); } );
 
 		const unlock = () => {
 
@@ -150,25 +169,30 @@ export class GameAudio {
 	update( dt, speed, throttle, driftIntensity, realRpm, realGear ) {
 
 		if ( ! this.ready ) return;
+		if ( this.muted || this.masterVolume <= 0 ) {
+			this.silence();
+			return;
+		}
 
 		const absSpeed = THREE.MathUtils.clamp( Math.abs( speed ), 0, 1 );
 		const load = THREE.MathUtils.clamp( Math.max( 0, throttle ), 0, 1 );
 
 		// Use real RPM and Gear from the Vehicle physics
-		const normalizedRpm = Math.max(0, Math.min(1, (realRpm - 800) / 7200));
-		let audioGear = realGear <= 0 ? 0 : Math.min(realGear - 1, NUM_GEARS - 1);
+		const normalizedRpm = Math.max( 0, Math.min( 1, ( realRpm - 800 ) / 7200 ) );
+		const audioGear = realGear <= 0 ? 0 : Math.min( realGear - 1, NUM_GEARS - 1 );
 
-		const profile = ENGINE_PROFILES[this.engineType];
+		const profile = ENGINE_PROFILES[ this.engineType ];
 
-		const targetVol = remap( absSpeed + load * 0.5, 0, 1.5, 0.02, 0.25 ) * profile.VOL_MULT;
+		const targetVol = remap( absSpeed + load * 0.5, 0, 1.5, 0.02, 0.25 ) * profile.VOL_MULT * this.masterVolume;
 		const currentVol = this.engineSound.getVolume();
 		const newVol = THREE.MathUtils.lerp( currentVol, targetVol, dt * 5 );
 		this.engineSound.setVolume( newVol );
 		this.engineLayerSound.setVolume( newVol * 0.4 );
 
 		let pitch;
-		if (this.engineType === 'EV') {
-			pitch = remap(absSpeed, 0, 1.5, profile.PITCH_LOW[0], profile.PITCH_HIGH[0]);
+		if ( this.engineType === 'EV' ) {
+			// absSpeed is normalized [0, 1]; remap across [0, 1] so EV reaches PITCH_HIGH (8.0)
+			pitch = remap( absSpeed, 0, 1, profile.PITCH_LOW[ 0 ], profile.PITCH_HIGH[ 0 ] );
 		} else {
 			pitch = THREE.MathUtils.lerp( profile.PITCH_LOW[ audioGear ], profile.PITCH_HIGH[ audioGear ], normalizedRpm );
 		}
@@ -196,7 +220,7 @@ export class GameAudio {
 		}
 
 		const curSkidVol = this.skidSound.getVolume();
-		this.skidSound.setVolume( THREE.MathUtils.lerp( curSkidVol, skidVol, dt * 10 ) );
+		this.skidSound.setVolume( THREE.MathUtils.lerp( curSkidVol, skidVol * this.masterVolume, dt * 10 ) );
 
 		const skidPitch = THREE.MathUtils.clamp( Math.abs( speed ), 1, 3 );
 		const curSkidPitch = this.skidSound.getPlaybackRate();
